@@ -1,0 +1,204 @@
+#include "depthai_driver.h"
+#include <iostream>
+#include <cmath>
+#include <pthread.h>
+
+// Main entry point for registering the driver
+extern "C" {
+    int player_driver_init(DriverTable* table) {
+        std::cout << "player_driver_init: Registering OAK DRIVER ..." << std::endl;
+        depthai_Register(table);
+        return 0;
+    }
+}
+
+// Register the driver with Player's driver table
+void depthai_Register(DriverTable* table) {
+    table->AddDriver("depthaigrid", depthai_init);
+}
+
+// Initialize the driver
+Driver* depthai_init(ConfigFile* cf, int section) {
+    return (Driver*)(new DepthAIGridDriver(cf, section));
+}
+
+// Constructor: Initialize the driver and read configuration
+DepthAIGridDriver::DepthAIGridDriver(ConfigFile* cf, int section)
+    : ThreadedDriver(cf,section,true,PLAYER_MSGQUEUE_DEFAULT_MAXLEN), device(nullptr) {
+
+    numberOfRegions = cf->ReadInt(section, "numberOfRegions", 5);
+    numberOfRows = cf->ReadInt(section, "numberOfRows", 1);
+    threshold = cf->ReadFloat(section, "threshold", 0.4f);
+
+    if (cf->ReadDeviceAddr(&laser_id, section, "provides", PLAYER_LASER_CODE, -1, "lidar")) {
+        PLAYER_ERROR("Failed to register laser interface.");
+        SetError(-1);
+        return;
+    }
+    if (AddInterface(laser_id)) {
+        PLAYER_ERROR("Failed to add laser interface.");
+        SetError(-1);
+        return;
+    }
+}
+
+// Destructor: Clean up resources
+DepthAIGridDriver::~DepthAIGridDriver() {
+    if (device) delete device;
+}
+
+// Main setup: Initialize the DepthAI pipeline
+int DepthAIGridDriver::MainSetup() {
+    PLAYER_MSG0(0, "SEIFFFFFFFF\n");
+    dai::Pipeline pipeline;
+
+    auto monoLeft = pipeline.create<dai::node::MonoCamera>();
+    auto monoRight = pipeline.create<dai::node::MonoCamera>();
+    auto stereo = pipeline.create<dai::node::StereoDepth>();
+    auto spatialLocationCalculator = pipeline.create<dai::node::SpatialLocationCalculator>();
+
+    auto xoutDepth = pipeline.create<dai::node::XLinkOut>();
+    auto xoutSpatialData = pipeline.create<dai::node::XLinkOut>();
+    auto xinSpatialCalcConfig = pipeline.create<dai::node::XLinkIn>();
+
+    xoutDepth->setStreamName("depth");
+    xoutSpatialData->setStreamName("spatialData");
+    xinSpatialCalcConfig->setStreamName("spatialCalcConfig");
+
+    monoLeft->setResolution(dai::MonoCameraProperties::SensorResolution::THE_400_P);
+    monoLeft->setCamera("left");
+    monoRight->setResolution(dai::MonoCameraProperties::SensorResolution::THE_400_P);
+    monoRight->setCamera("right");
+
+    stereo->setDefaultProfilePreset(dai::node::StereoDepth::PresetMode::HIGH_DENSITY);
+    stereo->setLeftRightCheck(true);
+    stereo->setExtendedDisparity(true);
+    spatialLocationCalculator->inputConfig.setWaitForMessage(false);
+
+    float rowHeight = 1.0f / numberOfRows;   // Height of each row in normalized coordinates
+    float colWidth = 1.0f / numberOfRegions; // Width of each column in normalized coordinates
+
+    for (int row = 0; row < numberOfRows; ++row) {
+        for (int col = 0; col < numberOfRegions; ++col) {
+            dai::SpatialLocationCalculatorConfigData config;
+            config.depthThresholds.lowerThreshold = 200;
+            config.depthThresholds.upperThreshold = 10000;
+            config.roi = dai::Rect(
+                dai::Point2f(col * colWidth, row * rowHeight),               // Top-left corner
+                dai::Point2f((col + 1) * colWidth, (row + 1) * rowHeight)   // Bottom-right corner
+            );
+            spatialLocationCalculator->initialConfig.addROI(config);
+        }
+    }
+
+    monoLeft->out.link(stereo->left);
+    monoRight->out.link(stereo->right);
+    stereo->depth.link(spatialLocationCalculator->inputDepth);
+    spatialLocationCalculator->passthroughDepth.link(xoutDepth->input);
+    spatialLocationCalculator->out.link(xoutSpatialData->input);
+    xinSpatialCalcConfig->out.link(spatialLocationCalculator->inputConfig);
+
+    device = new dai::Device(pipeline);
+
+    PLAYER_MSG0(0, "DepthAI driver initialized.");
+    return 0;
+}
+
+// Main quit: Clean up resources
+void DepthAIGridDriver::MainQuit() {
+    if (device) delete device;
+    PLAYER_MSG0(0, "DepthAI driver shutting down.");
+}
+
+// Main loop: Process frames and publish data
+void DepthAIGridDriver::Main() {
+    while (true) {
+        pthread_testcancel();
+
+        processFrame();
+
+        usleep(10000); // 10 ms
+    }
+}
+
+// Process a single frame
+void DepthAIGridDriver::processFrame() {
+    if (!device) {
+        PLAYER_ERROR("Device not initialized.");
+        return;
+    }
+
+    auto depthQueue = device->getOutputQueue("depth", 4, false);
+    auto spatialQueue = device->getOutputQueue("spatialData", 4, false);
+
+    if (!depthQueue || !spatialQueue) {
+        PLAYER_ERROR("Failed to get output queues.");
+        return;
+    }
+
+    auto inDepth = depthQueue->get<dai::ImgFrame>();
+    if (!inDepth) {
+        PLAYER_ERROR("Failed to get depth frame.");
+        return;
+    }
+
+    cv::Mat depthFrame = inDepth->getFrame();
+    cv::Mat depthFrameColor;
+    cv::normalize(depthFrame, depthFrameColor, 255, 0, cv::NORM_INF, CV_8UC1);
+    cv::equalizeHist(depthFrameColor, depthFrameColor);
+    cv::applyColorMap(depthFrameColor, depthFrameColor, cv::COLORMAP_HOT);
+
+    auto spatialData = spatialQueue->get<dai::SpatialLocationCalculatorData>()->getSpatialLocations();
+    if (spatialData.empty()) {
+        PLAYER_ERROR("Spatial data is empty.");
+        return;
+    }
+
+    std::vector<float> closestDistancePerColumn(numberOfRegions, std::numeric_limits<float>::max());
+
+    for (const auto& data : spatialData) {
+        auto roi = data.config.roi.denormalize(depthFrameColor.cols, depthFrameColor.rows);
+        int colIndex = static_cast<int>(roi.topLeft().x) / (depthFrameColor.cols / numberOfRegions);
+        if (colIndex >= 0 && colIndex < numberOfRegions) {
+            float rawDistance = std::sqrt(data.spatialCoordinates.x * data.spatialCoordinates.x +
+                                          data.spatialCoordinates.y * data.spatialCoordinates.y +
+                                          data.spatialCoordinates.z * data.spatialCoordinates.z) / 1000.0f;
+            closestDistancePerColumn[colIndex] = std::min(closestDistancePerColumn[colIndex], rawDistance);
+        }
+    }
+
+    updateLaserReadings(closestDistancePerColumn);
+}
+
+void DepthAIGridDriver::updateLaserReadings(const std::vector<float>& closestDistancePerColumn) {
+    player_laser_data laser_data;
+    memset(&laser_data, 0, sizeof(laser_data));
+    laser_data.min_angle = 0.0;
+    laser_data.max_angle = M_PI;
+    laser_data.resolution = (M_PI) / numberOfRegions;
+    laser_data.ranges_count = numberOfRegions;
+    laser_data.max_range = 0.25;
+
+
+    laser_data.ranges = new float[numberOfRegions];
+
+    for (int col = 0; col < numberOfRegions; ++col) {
+            std::cout << "Publishing laser data with distance: " << laser_data.ranges << " \n";
+        if (closestDistancePerColumn[col] < std::numeric_limits<float>::max()) {
+            laser_data.ranges[col] = closestDistancePerColumn[col];
+        } else {
+            laser_data.ranges[col] = std::numeric_limits<float>::max(); // No obstacle detected
+        }
+    }
+    
+    std::cout << "Publishing laser data with " << laser_data.ranges_count << " ranges.\n";
+
+
+
+
+    // Publish the laser data
+    Publish(laser_id, PLAYER_MSGTYPE_DATA, PLAYER_LASER_DATA_SCAN, &laser_data);
+
+    // Free dynamically allocated memory after publishing
+    delete[] laser_data.ranges;
+}
