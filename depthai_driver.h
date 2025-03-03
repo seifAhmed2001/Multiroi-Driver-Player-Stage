@@ -1,8 +1,8 @@
 #ifndef DEPTHAI_DRIVER_H
 #define DEPTHAI_DRIVER_H
 
-#include <playercore.h>
-#include <depthai/depthai.hpp>
+#include <libplayercore/playercore.h>
+#include <depthai.hpp>
 #include <vector>
 #include <mutex>
 
@@ -23,8 +23,8 @@ public:
 
 private:
     // Helper functions
-    void processFrame();
-    void updateLaserReadings(const std::vector<float>& closestDistancePerColumn) ;
+    void process_frame();
+    void update_laser_readings(const std::vector<float>& closestDistancePerColumn) ;
 
     // DepthAI components
     dai::Device* device;
