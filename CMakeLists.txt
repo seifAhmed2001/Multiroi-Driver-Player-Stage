@@ -8,25 +8,28 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Define installation paths
-set(INSTALL_PREFIX "/home/lab01/Robotics/install")
-set(DEPTHAI_SHARED_PATH "/home/lab01/Robotics/depthai/shared/depthai-shared/3rdparty")
+set(PLAYER_INSTALL "./robotics-deps/player")
+set(DEPTHAI_INSTALL "./robotics-deps/depthai-core")
+set(OPENCV_INSTALL "./robotics-deps/opencv")
 
 # Include directories
 include_directories(
-    ${INSTALL_PREFIX}/include
-    ${INSTALL_PREFIX}/include/player-3.1
-    ${INSTALL_PREFIX}/include/player-3.1/libplayercore
-    ${INSTALL_PREFIX}/include/player-3.1/libplayerinterface
-    ${INSTALL_PREFIX}/include/depthai
-    ${INSTALL_PREFIX}/include/opencv4
-    ${DEPTHAI_SHARED_PATH}
+    ${PLAYER_INSTALL}/include/player-3.1
+    ${PLAYER_INSTALL}/include/player-3.1/libplayercore
+    ${DEPTHAI_INSTALL}/include/
+    ${DEPTHAI_INSTALL}/include/depthai
+    ${DEPTHAI_INSTALL}/include/depthai-shared/3rdparty
+    ${DEPTHAI_INSTALL}/lib/cmake/depthai/dependencies/include
+    ${OPENCV_INSTALL}/include/opencv4
     /usr/include/tirpc
-    ${INSTALL_PREFIX}/include/depthai-shared/include
-    ${INSTALL_PREFIX}/lib/cmake/depthai/dependencies/include
 )
 
 # Library paths
-link_directories(${INSTALL_PREFIX}/lib)
+link_directories(
+    ${PLAYER_INSTALL}/lib
+    ${DEPTHAI_INSTALL}/lib
+    ${OPENCV_INSTALL}/lib
+)
 
 # Source files
 set(SOURCES depthai_driver.cpp)
@@ -51,6 +54,6 @@ set(CMAKE_BUILD_TYPE Debug)
 
 # Automatically copy `libroi.so` to /home/lab01/Robotics/install/lib/ after building
 add_custom_command(TARGET roi POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:roi> ${INSTALL_PREFIX}/lib/
-    COMMENT "Copying libroi.so to ${INSTALL_PREFIX}/lib/"
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:roi> ${PLAYER_INSTALL}/lib
+    COMMENT "Copying libroi.so to ${PLAYER_INSTALL}/lib"
 )
