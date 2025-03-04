@@ -1,5 +1,17 @@
 cmake_minimum_required(VERSION 3.10)
 
+# Build deps first
+execute_process(
+    COMMAND bash -c "cd ./robotics-deps && ./install-player-stage.sh && ./install-opencv.sh && ./install-depthai.sh"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    RESULT_VARIABLE SCRIPT_RESULT
+)
+
+# Check if the script executed successfully
+if (SCRIPT_RESULT)
+    message(FATAL_ERROR "Dependencies failed to build with exit code ${SCRIPT_RESULT}")
+endif()
+
 # Set the project name and version
 project(RoboticsDriver VERSION 1.0 LANGUAGES CXX)
 
