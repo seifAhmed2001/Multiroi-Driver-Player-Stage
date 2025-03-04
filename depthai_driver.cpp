@@ -141,7 +141,7 @@ void DepthAIGridDriver::process_frame() {
         PLAYER_ERROR("Device not initialized.");
         return;
     }
-
+    // Extract the depth and spatial data
     auto depthQueue = device->getOutputQueue("depth", 4, false);
     auto spatialQueue = device->getOutputQueue("spatialData", 4, false);
 
@@ -156,6 +156,7 @@ void DepthAIGridDriver::process_frame() {
         return;
     }
 
+    // Convert depth format to opencv format for handling
     cv::Mat depthFrame = inDepth->getFrame();
     cv::Mat depthFrameColor;
     cv::normalize(depthFrame, depthFrameColor, 255, 0, cv::NORM_INF, CV_8UC1);
@@ -168,23 +169,32 @@ void DepthAIGridDriver::process_frame() {
         return;
     }
 
-    std::vector<float> closestDistancePerColumn(numberOfRegions, std::numeric_limits<float>::max());
+    std::vector<float> closest_distance_per_column(numberOfRegions, std::numeric_limits<float>::max());
 
     for (const auto& data : spatialData) {
+        // Denormalize depth frames
         auto roi = data.config.roi.denormalize(depthFrameColor.cols, depthFrameColor.rows);
+        // Extract column index to fill vertical distances
         int colIndex = static_cast<int>(roi.topLeft().x) / (depthFrameColor.cols / numberOfRegions);
         if (colIndex >= 0 && colIndex < numberOfRegions) {
+            // Extract the closest point in a vertical column to @var closest_distance_per_column
             float rawDistance = std::sqrt(data.spatialCoordinates.x * data.spatialCoordinates.x +
                                           data.spatialCoordinates.y * data.spatialCoordinates.y +
                                           data.spatialCoordinates.z * data.spatialCoordinates.z) / 1000.0f;
-            closestDistancePerColumn[colIndex] = std::min(closestDistancePerColumn[colIndex], rawDistance);
+            closest_distance_per_column[colIndex] = std::min(closest_distance_per_column[colIndex], rawDistance);
         }
     }
 
-    update_laser_readings(closestDistancePerColumn);
+    update_laser_readings(closest_distance_per_column);
 }
 
-void DepthAIGridDriver::update_laser_readings(const std::vector<float>& closestDistancePerColumn) {
+/// @brief Publish the camera readings in a laser interface.
+/// @param closest_distance_per_column A 1D vector containing the closest poing of each column
+/// @details
+///   The distances are sent out in laser format due to the 1D nature of the lidar interface.
+///   Since the robot generates a 2D vector of distances with the depth camera, it would be
+///   easier to modify it to a 1D vector containing the closest distance for each column.
+void DepthAIGridDriver::update_laser_readings(const std::vector<float>& closest_distance_per_column) {
     player_laser_data laser_data;
     memset(&laser_data, 0, sizeof(laser_data));
     laser_data.min_angle = 0.0;
@@ -197,8 +207,8 @@ void DepthAIGridDriver::update_laser_readings(const std::vector<float>& closestD
 
     for (int col = 0; col < numberOfRegions; ++col) {
             std::cout << "Publishing laser data with distance: " << laser_data.ranges << " \n";
-        if (closestDistancePerColumn[col] < std::numeric_limits<float>::max()) {
-            laser_data.ranges[col] = closestDistancePerColumn[col];
+        if (closest_distance_per_column[col] < std::numeric_limits<float>::max()) {
+            laser_data.ranges[col] = closest_distance_per_column[col];
         } else {
             laser_data.ranges[col] = std::numeric_limits<float>::max(); // No obstacle detected
         }
